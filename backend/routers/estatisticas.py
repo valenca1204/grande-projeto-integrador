@@ -8,20 +8,38 @@ from fastapi import APIRouter, Query, HTTPException
 import client
 
 router = APIRouter(prefix="/estatisticas", tags=["Estatísticas"])
-
+TEMP_MIN = -20
+TEMP_MAX = 60
+UMIDADE_MIN = 0
+UMIDADE_MAX = 100
 
 # ── Helpers ────────────────────────────────────────────────────────────────────
 
-def _extrair_numero(registro: dict, *chaves: str) -> float | None:
-    """Tenta extrair um valor numérico de um registro usando múltiplas chaves candidatas."""
+def _extrair_numero(registro: dict, *chaves: str, minimo: float | None = None, maximo: float | None = None) -> float | None:
+
     for chave in chaves:
         val = registro.get(chave)
-        if val is not None:
+        if val is not None: 
             try:
-                return float(val)
-            except (TypeError, ValueError):
+                numero = float(val)
+            except (ValueError, TypeError):
                 continue
+            if minimo is not None and numero < minimo:
+                continue 
+            if maximo is not None and numero > maximo:
+                continue
+            return numero
     return None
+
+def _extrair_temperatura(registro: dict) -> float | None: 
+    return _extrair_numero (registro, "temperatura" , "temperature", minimo = TEMP_MIN, maximo = TEMP_MAX)
+
+def _extrair_umidade( registro: dict) -> float | None:
+    return _extrair_numero( registro, "umidade", "humidity", "umidade_solo", minimo = UMIDADE_MIN, maximo = UMIDADE_MAX)
+
+
+
+
 
 
 def _estatisticas_serie(valores: list[float]) -> dict:
@@ -82,20 +100,19 @@ async def resumo():
     if not historico:
         raise HTTPException(status_code=404, detail="Histórico vazio. A simulação pode não ter sido iniciada.")
 
-    temperaturas = [v for r in historico if (v := _extrair_numero(r, "temperatura", "temperature")) is not None]
-    umidades = [v for r in historico if (v := _extrair_numero(r, "umidade", "humidity", "umidade_solo")) is not None]
+    temperaturas = [v for r in historico if (v := _extrair_temperatura(r)) is not None]
+    umidades = [v for r in historico if (v := _extrair_umidade(r)) is not None]
 
     ultima = historico[-1] if historico else {}
-    ultima_temp = _extrair_numero(ultima, "temperatura", "temperature")
-    ultima_umidade = _extrair_numero(ultima, "umidade", "humidity", "umidade_solo")
-
+    ultima_temp = _extrair_temperatura(ultima)
+    ultima_umidade = _extrair_umidade(ultima)
     # Alertas usando limiares padrão do frontend
     alertas = sum(
         1 for r in historico
         if (
-            (t := _extrair_numero(r, "temperatura", "temperature")) is not None and (t < 16 or t > 32)
+            (t := _extrair_temperatura(r)) is not None and (t < 16 or t > 32)
         ) or (
-            (u := _extrair_numero(r, "umidade", "humidity", "umidade_solo")) is not None and (u < 35 or u > 80)
+            (u := _extrair_umidade(r)) is not None and (u < 35 or u > 80)
         )
     )
 
@@ -146,7 +163,7 @@ async def estatisticas_temperatura(
         raise HTTPException(status_code=404, detail="Histórico vazio.")
 
     serie = historico[-ultimos:] if ultimos > 0 else historico
-    valores = [v for r in serie if (v := _extrair_numero(r, "temperatura", "temperature")) is not None]
+    valores = [v for r in serie if (v := _extrair_temperatura(r)) is not None]
 
     distribuicao = {
         "abaixo_minimo": sum(1 for v in valores if v < 16),
@@ -161,6 +178,8 @@ async def estatisticas_temperatura(
         "limiar_maximo": 32,
         "distribuicao": distribuicao,
         "registros_analisados": len(serie),
+        "faixa_minima": TEMP_MIN,
+        "faixa_maxima": TEMP_MAX,
     }
 
 
@@ -194,7 +213,7 @@ async def estatisticas_umidade(
         raise HTTPException(status_code=404, detail="Histórico vazio.")
 
     serie = historico[-ultimos:] if ultimos > 0 else historico
-    valores = [v for r in serie if (v := _extrair_numero(r, "umidade", "humidity", "umidade_solo")) is not None]
+    valores = [v for r in serie if (v := _extrair_umidade(r)) is not None]
 
     distribuicao = {
         "seco": sum(1 for v in valores if v < 35),
@@ -209,6 +228,8 @@ async def estatisticas_umidade(
         "limiar_maximo": 80,
         "distribuicao": distribuicao,
         "registros_analisados": len(serie),
+        "faixa_minima": UMIDADE_MIN,
+        "faixa_maxima": UMIDADE_MAX,
     }
 
 
@@ -248,8 +269,8 @@ async def alertas(
     resultado: list[dict] = []
 
     for registro in serie:
-        temp = _extrair_numero(registro, "temperatura", "temperature")
-        umidade = _extrair_numero(registro, "umidade", "humidity", "umidade_solo")
+        temp = _extrair_temperatura(registro)
+        umidade = _extrair_umidade(registro)
         ts = registro.get("timestamp") or registro.get("createdAt") or registro.get("created_at")
 
         if temp is not None:
@@ -309,8 +330,8 @@ async def tendencia(
     periodo_atual = historico[-janela:]
     periodo_anterior = historico[-(janela * 2):-janela]
 
-    def media_campo(serie, *chaves):
-        vals = [v for r in serie if (v := _extrair_numero(r, *chaves)) is not None]
+    def media_campo(serie, extrator):
+        vals = [v for r in serie if (v := extrator(r)) is not None]
         return round(sum(vals) / len(vals), 2) if vals else None
 
     def variacao_pct(atual, anterior):
@@ -318,10 +339,10 @@ async def tendencia(
             return None
         return round(((atual - anterior) / anterior) * 100, 2)
 
-    temp_atual = media_campo(periodo_atual, "temperatura", "temperature")
-    temp_anterior = media_campo(periodo_anterior, "temperatura", "temperature")
-    umid_atual = media_campo(periodo_atual, "umidade", "humidity", "umidade_solo")
-    umid_anterior = media_campo(periodo_anterior, "umidade", "humidity", "umidade_solo")
+    temp_atual = media_campo(periodo_atual, _extrair_temperatura)
+    temp_anterior = media_campo(periodo_anterior, _extrair_temperatura)
+    umid_atual = media_campo(periodo_atual, _extrair_umidade)
+    umid_anterior = media_campo(periodo_anterior, _extrair_umidade)
 
     var_temp = variacao_pct(temp_atual, temp_anterior)
     var_umid = variacao_pct(umid_atual, umid_anterior)

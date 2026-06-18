@@ -36,8 +36,15 @@ ESP32
 
 ### 6. Fluxos de Exceção
 
--   **6.1:** Se o sensor retornar valor nulo ou inválido, o sistema
-    registra falha na leitura\
+-   **6.1:** Se o sensor retornar valor nulo, não numérico ou fora da
+  faixa física plausível, o sistema marca a leitura como inválida e
+  impede que ela seja considerada nos agregados estatísticos. Para este
+  projeto, são consideradas faixas físicas plausíveis: temperatura do ar
+  de -20 °C a 60 °C e umidade de 0% a 100%. Assim, uma leitura como
+  213 °C é descartada dos cálculos de mínimo, máximo, média e desvio
+  padrão, enquanto uma leitura extrema, porém plausível, como 59 °C,
+  continua sendo considerada.
+
 -   **6.2:** Se o sensor estiver desconectado, o ESP32 interrompe a
     leitura daquele sensor e gera um registro de erro
 
